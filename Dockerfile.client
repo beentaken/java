@@ -1,0 +1,13 @@
+FROM eclipse-temurin:17-jdk-jammy
+# GUI libs for Swing + ALSA->PulseAudio bridge for Java Sound
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libxext6 libxrender1 libxtst6 libxi6 libxrandr2 libfreetype6 fontconfig \
+      libasound2 libasound2-plugins libpulse0 \
+    && rm -rf /var/lib/apt/lists/*
+# Send all ALSA audio to PulseAudio
+RUN printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > /etc/asound.conf
+WORKDIR /app
+COPY PlayerClient.java .
+RUN javac PlayerClient.java
+ENTRYPOINT ["java", "-cp", "/app", "PlayerClient"]
+CMD ["localhost", "5000"]

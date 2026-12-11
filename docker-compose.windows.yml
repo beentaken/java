@@ -1,0 +1,32 @@
+# Windows 11 (or Win10 with WSLg) + Docker Desktop using the WSL2 backend.
+# Run from PowerShell:   docker compose -f docker-compose.windows.yml up --build
+x-client: &client
+  build:
+    context: .
+    dockerfile: Dockerfile.client
+  restart: on-failure            # retry until the server is listening
+  environment:
+    DISPLAY: ":0"
+    WAYLAND_DISPLAY: wayland-0
+    XDG_RUNTIME_DIR: /mnt/wslg/runtime-dir
+    PULSE_SERVER: /mnt/wslg/PulseServer
+  volumes:
+    - /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix
+    - /run/desktop/mnt/host/wslg:/mnt/wslg
+  command: ["stream-server", "5000"]   # reach the server by its compose service name
+  depends_on: [stream-server]
+
+services:
+  stream-server:
+    build: .
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./video.mp4:/data/video.mp4:ro
+    command: ["/data/video.mp4", "5000", "2"]
+
+  client1:
+    <<: *client
+
+  client2:
+    <<: *client
