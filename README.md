@@ -30,6 +30,11 @@ playlist (double-click a video), Reload folder, Stop server.
 Compose publishes 5001 on 127.0.0.1 only (this PC). To control from another PC, change
 "127.0.0.1:5001:5001" to "5001:5001" - note that anyone on your network could then control the server.
 
+## Video preview in the control panel
+The Control Panel also shows the video (no sound, so it does not echo the players). It connects to the video
+port (5000) as a "preview": it is not counted as a player, so playback still waits for your real players.
+Usage: java ControlPanel [host] [controlPort=5001] [videoPort=5000]
+
 ## Upload videos from the control panel
 Click "Upload video..." and choose one or more videos. They are saved into the server's media folder,
 added to the playlist right away (double-click to play). Works while other videos are playing.

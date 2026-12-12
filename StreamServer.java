@@ -29,6 +29,7 @@ public class StreamServer {
         final Socket socket;
         final BlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
         volatile boolean alive = true;
+        volatile boolean preview;      // ControlPanel video preview: gets video only, not counted as a player
 
         ClientConn(Socket s) throws IOException {
             socket = s;
@@ -65,6 +66,7 @@ public class StreamServer {
 
         void send(byte[] pkt) {
             if (!alive) return;
+            if (preview && pkt.length > 0 && pkt[0] == 2) return;   // no audio for previews (the header starts with 0)
             if (queue.size() > MAX_QUEUE) { alive = false; return; }
             queue.add(pkt);
         }
@@ -178,8 +180,7 @@ public class StreamServer {
 
     // ---------------- control port (used by ControlPanel) ----------------
     static String stateLine() {
-        int conn;
-        synchronized (clients) { conn = (int) clients.stream().filter(c -> c.alive).count(); }
+        int conn = aliveCount();
         synchronized (lock) {
             String st = !started ? "WAITING" : ended ? "FINISHED" : paused ? "PAUSED" : "PLAYING";
             StringBuilder names = new StringBuilder();
@@ -306,17 +307,29 @@ public class StreamServer {
     }
 
     static void addClient(Socket s) throws IOException {
+        // A ControlPanel preview announces itself with the byte 'P'; normal players send nothing.
+        boolean preview = false;
+        try {
+            s.setSoTimeout(300);
+            int b = s.getInputStream().read();
+            if (b == -1) { s.close(); return; }
+            preview = (b == 'P');
+        } catch (java.net.SocketTimeoutException e) {
+            // normal player
+        }
+        s.setSoTimeout(0);
         ClientConn c = new ClientConn(s);
+        c.preview = preview;
         ByteArrayOutputStream hb = new ByteArrayOutputStream();
         DataOutputStream hd = new DataOutputStream(hb);
         hd.writeInt(W); hd.writeInt(H); hd.writeInt(RATE); hd.writeInt(CH);
         c.send(hb.toByteArray());
         synchronized (clients) { clients.removeIf(x -> !x.alive); clients.add(c); }
-        System.out.println("Player connected: " + s.getRemoteSocketAddress() + " (" + aliveCount() + " online)");
+        System.out.println((preview ? "Preview window" : "Player") + " connected: " + s.getRemoteSocketAddress() + " (" + aliveCount() + " players online)");
     }
 
     static int aliveCount() {
-        synchronized (clients) { return (int) clients.stream().filter(c -> c.alive).count(); }
+        synchronized (clients) { return (int) clients.stream().filter(c -> c.alive && !c.preview).count(); }
     }
 
     static List<String> scan(String path) {
@@ -506,7 +519,7 @@ public class StreamServer {
             case "status": {
                 boolean pz, en; String name;
                 synchronized (lock) { pz = paused; en = ended; name = new File(file).getName(); }
-                int n; synchronized (clients) { n = (int) clients.stream().filter(c -> c.alive).count(); }
+                int n = aliveCount();
                 System.out.println((en ? "Finished" : pz ? "Paused" : "Playing") + " " + name + " at " + fmt(currentPos())
                         + ", clients connected: " + n);
                 break;

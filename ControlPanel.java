@@ -1,6 +1,8 @@
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.*;
+import java.awt.image.BufferedImage;
+import javax.imageio.ImageIO;
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -13,7 +15,8 @@ import java.util.concurrent.TimeUnit;
 /** Remote control window for StreamServer.  Usage: java ControlPanel [host=localhost] [controlPort=5001] */
 public class ControlPanel {
     static String host = "localhost";
-    static int port = 5001;
+    static int port = 5001;          // control port
+    static int streamPort = 5000;    // video port (for the preview)
 
     // ---- network (only used from the single "io" thread) ----
     static Socket sock;
@@ -65,6 +68,19 @@ public class ControlPanel {
     static final JButton uploadBtn = new JButton("Upload video...");
     static final JProgressBar progress = new JProgressBar(0, 100);
     static volatile boolean uploading;
+    static volatile BufferedImage frame;
+    static final JPanel videoPanel = new JPanel() {
+        @Override protected void paintComponent(Graphics g) {
+            super.paintComponent(g);
+            g.setColor(Color.BLACK);
+            g.fillRect(0, 0, getWidth(), getHeight());
+            BufferedImage img = frame;
+            if (img == null) { g.setColor(Color.GRAY); g.drawString("Waiting for video...", 12, 20); return; }
+            double sc = Math.min((double) getWidth() / img.getWidth(), (double) getHeight() / img.getHeight());
+            int w = (int) (img.getWidth() * sc), h = (int) (img.getHeight() * sc);
+            g.drawImage(img, (getWidth() - w) / 2, (getHeight() - h) / 2, w, h, null);
+        }
+    };
     static volatile String curState = "WAITING";
     static boolean dragging, updatingLoop;
     static JButton quitRef;
@@ -187,10 +203,14 @@ public class ControlPanel {
         top.add(title);
         top.add(timeLbl);
 
+        videoPanel.setPreferredSize(new Dimension(480, 270));
+        JPanel bottom = new JPanel(new BorderLayout(4, 4));
+        bottom.add(seek, BorderLayout.NORTH);
+        bottom.add(buttons, BorderLayout.CENTER);
         JPanel left = new JPanel(new BorderLayout(4, 4));
         left.add(top, BorderLayout.NORTH);
-        left.add(seek, BorderLayout.CENTER);
-        left.add(buttons, BorderLayout.SOUTH);
+        left.add(videoPanel, BorderLayout.CENTER);
+        left.add(bottom, BorderLayout.SOUTH);
         left.setBorder(BorderFactory.createEmptyBorder(10, 10, 4, 10));
 
         // playlist: double-click to play
@@ -233,7 +253,7 @@ public class ControlPanel {
         south.add(status, BorderLayout.CENTER);
         south.add(progress, BorderLayout.EAST);
         fr.add(south, BorderLayout.SOUTH);
-        fr.setSize(940, 320);
+        fr.setSize(1020, 640);
         fr.setLocationRelativeTo(null);
         fr.setVisible(true);
         for (JComponent c : controls) c.setEnabled(false);
@@ -304,9 +324,41 @@ public class ControlPanel {
         }
     }
 
+    /** Connects to the video port as a "preview" (video only, not counted as a player) and shows the frames. */
+    static void previewLoop() {
+        while (true) {
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress(host, streamPort), 2000);
+                OutputStream o = s.getOutputStream();
+                o.write('P');
+                o.flush();
+                DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 1 << 16));
+                in.readInt(); in.readInt(); in.readInt(); in.readInt();   // width, height, sampleRate, channels
+                while (true) {
+                    int type = in.readUnsignedByte();
+                    in.readLong();                                         // timestamp (not needed here)
+                    int len = in.readInt();
+                    byte[] d = new byte[len];
+                    in.readFully(d);
+                    if (type == 1) {
+                        BufferedImage img = ImageIO.read(new ByteArrayInputStream(d));
+                        if (img != null) { frame = img; videoPanel.repaint(); }
+                    }
+                }
+            } catch (IOException e) {
+                // server not ready or connection closed: retry below
+            }
+            try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+        }
+    }
+
     public static void main(String[] args) {
         if (args.length > 0) host = args[0];
         if (args.length > 1) port = Integer.parseInt(args[1]);
+        if (args.length > 2) streamPort = Integer.parseInt(args[2]);
+        Thread pv = new Thread(ControlPanel::previewLoop, "preview");
+        pv.setDaemon(true);
+        pv.start();
         SwingUtilities.invokeLater(ControlPanel::build);
         io.scheduleWithFixedDelay(ControlPanel::poll, 0, 500, TimeUnit.MILLISECONDS);
     }
