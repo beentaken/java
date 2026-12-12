@@ -12,7 +12,7 @@ x-client: &client
   volumes:
     - /tmp/.X11-unix:/tmp/.X11-unix
     - /run/user/1000/pulse:/run/user/1000/pulse
-  command: ["localhost", "5000"]
+  command: ["PlayerClient", "localhost", "5000"]
 
 services:
   stream-server:
@@ -33,3 +33,11 @@ services:
   client2:
     <<: *client
     depends_on: [stream-server]
+
+  control:                       # the Control Panel window
+    <<: *client
+    command: ["ControlPanel", "localhost", "5001"]
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix
+      - /run/user/1000/pulse:/run/user/1000/pulse
+      - ${HOME}:/host-home:ro

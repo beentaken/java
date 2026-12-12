@@ -242,6 +242,8 @@ public class ControlPanel {
 
     static void chooseAndUpload(JFrame fr) {
         JFileChooser fc = new JFileChooser();
+        File hostHome = new File("/host-home");   // set by docker-compose when running in a container
+        if (hostHome.isDirectory()) fc.setCurrentDirectory(hostHome);
         fc.setFileFilter(new FileNameExtensionFilter("Video files", "mp4", "m4v", "mkv", "mov", "avi", "webm"));
         fc.setMultiSelectionEnabled(true);
         if (fc.showOpenDialog(fr) != JFileChooser.APPROVE_OPTION) return;

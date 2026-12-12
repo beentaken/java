@@ -13,7 +13,7 @@ x-client: &client
   volumes:
     - /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix
     - /run/desktop/mnt/host/wslg:/mnt/wslg
-  command: ["stream-server", "5000"]   # reach the server by its compose service name
+  command: ["PlayerClient", "stream-server", "5000"]   # reach the server by its compose service name
   depends_on: [stream-server]
 
 services:
@@ -33,3 +33,11 @@ services:
 
   client2:
     <<: *client
+
+  control:                       # the Control Panel window
+    <<: *client
+    command: ["ControlPanel", "stream-server", "5001"]
+    volumes:
+      - /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix
+      - /run/desktop/mnt/host/wslg:/mnt/wslg
+      - ${USERPROFILE}:/host-home:ro    # lets "Upload video..." browse your Windows user folder

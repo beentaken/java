@@ -15,6 +15,8 @@ The server plays every video in the folder in name order, then stops (or repeats
 
 ## Windows - Option B: everything in Docker (WSL2 + WSLg)
     docker compose -f docker-compose.windows.yml up -d --build
+  Opens: Control Panel + 2 player windows (service names: control, client1, client2).
+  In the panel, "Upload video..." browses your Windows user folder (mounted as /host-home).
     docker compose -f docker-compose.windows.yml attach stream-server
 
 Detach WITHOUT stopping the server: Ctrl+P then Ctrl+Q.
