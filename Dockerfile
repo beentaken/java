@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /out /app
-EXPOSE 5000
+EXPOSE 5000 5001
 # args: <file> <port> <numClients>
 ENTRYPOINT ["java", "-cp", "/app", "StreamServer"]
-CMD ["/data/video.mp4", "5000", "2"]
+CMD ["/data", "5000", "2"]

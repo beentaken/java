@@ -17,11 +17,14 @@ x-client: &client
 services:
   stream-server:
     build: .
+    stdin_open: true
+    tty: true
     ports:
       - "5000:5000"
+      - "127.0.0.1:5001:5001"
     volumes:
-      - ./video.mp4:/data/video.mp4:ro
-    command: ["/data/video.mp4", "5000", "2"]
+      - ./media:/data:ro
+    command: ["/data", "5000", "2"]
 
   client1:
     <<: *client

@@ -15,6 +15,15 @@ public class PlayerClient {
     static volatile BufferedImage current;
     static SourceDataLine line;
     static long wallStart;
+    static volatile long written;   // audio bytes written to the line
+    static volatile boolean audioOk; // false = no usable sound device, play video only
+
+    /** Audio clock = how much audio has really been played (stops during pauses). */
+    static long audioClockMicros(int rate, int ch) {
+        long queued = line.getBufferSize() - line.available();
+        long played = Math.max(0, written - queued);
+        return played * 1_000_000L / ((long) rate * ch * 2);
+    }
 
     public static void main(String[] args) throws Exception {
         String host = args.length > 0 ? args[0] : "localhost";
@@ -29,10 +38,17 @@ public class PlayerClient {
 
         // Audio output
         if (ch > 0) {
-            AudioFormat fmt = new AudioFormat(rate, 16, ch, true, true); // signed, big-endian
-            line = AudioSystem.getSourceDataLine(fmt);
-            line.open(fmt, rate * ch * 2 / 2);   // ~0.5 s buffer
-            line.start();
+            try {
+                // little-endian: the format that Linux/ALSA/PulseAudio devices accept
+                AudioFormat fmt = new AudioFormat(rate, 16, ch, true, false);
+                line = AudioSystem.getSourceDataLine(fmt);
+                line.open(fmt, rate * ch * 2 / 2);   // ~0.5 s buffer
+                line.start();
+                audioOk = true;
+            } catch (Exception e) {
+                System.out.println("WARNING: no usable sound device (" + e.getMessage() + ")");
+                System.out.println("         Playing VIDEO ONLY.");
+            }
         }
 
         // Video window
@@ -62,13 +78,18 @@ public class PlayerClient {
                 while (true) {
                     Pkt p = audioQ.take();
                     if (p.data.length == 0) break;
-                    line.write(p.data, 0, p.data.length);
+                    byte[] d = p.data;
+                    for (int i = 0; i + 1 < d.length; i += 2) {   // big-endian -> little-endian
+                        byte t = d[i]; d[i] = d[i + 1]; d[i + 1] = t;
+                    }
+                    line.write(d, 0, d.length);
+                    written += p.data.length;
                 }
-                line.drain();
+                if (audioOk) line.drain();
             } catch (InterruptedException ignored) {}
         });
         audioT.setDaemon(true);
-        audioT.start();
+        if (audioOk) audioT.start();
 
         // Video thread: show each frame when the audio clock reaches its timestamp
         Thread videoT = new Thread(() -> {
@@ -76,11 +97,11 @@ public class PlayerClient {
                 while (true) {
                     Pkt p = videoQ.take();
                     if (p.data.length == 0) break;
-                    long clock = ch > 0 ? line.getMicrosecondPosition()
-                                        : (System.nanoTime() - wallStart) / 1000;
-                    long waitMs = (p.ts - clock) / 1000;
-                    if (waitMs < -100) continue;                 // too late, drop frame
-                    if (waitMs > 0) Thread.sleep(waitMs);
+                    if (audioOk) {   // sync to the audio clock; without audio the server's pacing is enough
+                        long waitMs = (p.ts - audioClockMicros(rate, ch)) / 1000;
+                        if (waitMs < -100) continue;             // too late, drop frame
+                        if (waitMs > 0) Thread.sleep(waitMs);
+                    }
                     current = ImageIO.read(new ByteArrayInputStream(p.data));
                     panel.repaint();
                 }
@@ -98,7 +119,7 @@ public class PlayerClient {
                 byte[] data = new byte[len];
                 in.readFully(data);
                 if (type == 1) videoQ.put(new Pkt(ts, data));
-                else if (ch > 0) audioQ.put(new Pkt(ts, data));
+                else if (audioOk) audioQ.put(new Pkt(ts, data));
             }
         } catch (EOFException e) {
             System.out.println("Stream finished.");

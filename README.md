@@ -1,11 +1,39 @@
-# TCP video streaming - plain JDK + Docker
+# TCP video streaming - plain JDK + Docker (folder playlist)
 
-## Windows - Option A (simplest, most reliable): server in Docker, clients on Windows
-    docker compose up --build stream-server        (video.mp4 in this folder)
-    javac PlayerClient.java                        (needs JDK 17+ on Windows)
-    java PlayerClient localhost 5000               (run in two PowerShell windows)
+Put all your videos in the media folder (media\01-a.mp4, media\02-b.mp4 ...).
+The server plays every video in the folder in name order, then stops (or repeats with `loop`).
 
-## Windows - Option B: everything in Docker (WSL2 backend + WSLg)
-    docker compose -f docker-compose.windows.yml up --build
+## Windows - Option A: server in Docker, players on Windows
+    docker compose up -d --build stream-server
+    javac PlayerClient.java
+    java PlayerClient localhost 5000          (two PowerShell windows)
+    docker compose attach stream-server       (server console)
 
-## Linux: see docker-compose.yml (X11 + PulseAudio), run `xhost +local:docker` first.
+## Windows - Option B: everything in Docker (WSL2 + WSLg)
+    docker compose -f docker-compose.windows.yml up -d --build
+    docker compose -f docker-compose.windows.yml attach stream-server
+
+Detach WITHOUT stopping the server: Ctrl+P then Ctrl+Q.
+(If "attach" is unknown: docker attach streaming-plain-stream-server-1)
+
+## Control panel window (runs on Windows, talks to the server on port 5001)
+    javac ControlPanel.java
+    java ControlPanel                 (or: java ControlPanel <server-ip> 5001)
+Buttons: Prev / -10s / Play-Pause / +10s / Next / Restart, seek slider, loop,
+playlist (double-click a video), Reload folder, Stop server.
+Compose publishes 5001 on 127.0.0.1 only (this PC). To control from another PC, change
+"127.0.0.1:5001:5001" to "5001:5001" - note that anyone on your network could then control the server.
+
+## Server console commands (same commands, optional)
+    list             show the playlist (> marks current)
+    play 3           jump to video number 3
+    next / prev      next / previous video
+    pause / play     pause / resume
+    restart          current video from the start
+    seek 90          jump to 90 s in the current video;  seek +10 / seek -10 to skip
+    loop             toggle repeating the whole playlist
+    reload           rescan the folder after adding/removing videos
+    status           current video, position, connected clients
+    quit             stop
+
+## Linux: docker-compose.yml (X11 + PulseAudio), run `xhost +local:docker` first.
