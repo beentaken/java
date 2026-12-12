@@ -16,13 +16,14 @@ public class PlayerClient {
     static SourceDataLine line;
     static long wallStart;
     static volatile long written;   // audio bytes written to the line
+    static volatile long audioBase = -1; // stream time of the first audio packet (lets late joiners sync)
     static volatile boolean audioOk; // false = no usable sound device, play video only
 
     /** Audio clock = how much audio has really been played (stops during pauses). */
     static long audioClockMicros(int rate, int ch) {
         long queued = line.getBufferSize() - line.available();
         long played = Math.max(0, written - queued);
-        return played * 1_000_000L / ((long) rate * ch * 2);
+        return audioBase + played * 1_000_000L / ((long) rate * ch * 2);
     }
 
     public static void main(String[] args) throws Exception {
@@ -97,7 +98,7 @@ public class PlayerClient {
                 while (true) {
                     Pkt p = videoQ.take();
                     if (p.data.length == 0) break;
-                    if (audioOk) {   // sync to the audio clock; without audio the server's pacing is enough
+                    if (audioOk && audioBase >= 0) {   // sync to the audio clock; without audio the server's pacing is enough
                         long waitMs = (p.ts - audioClockMicros(rate, ch)) / 1000;
                         if (waitMs < -100) continue;             // too late, drop frame
                         if (waitMs > 0) Thread.sleep(waitMs);
@@ -119,7 +120,10 @@ public class PlayerClient {
                 byte[] data = new byte[len];
                 in.readFully(data);
                 if (type == 1) videoQ.put(new Pkt(ts, data));
-                else if (audioOk) audioQ.put(new Pkt(ts, data));
+                else if (audioOk) {
+                    if (audioBase < 0) audioBase = ts;
+                    audioQ.put(new Pkt(ts, data));
+                }
             }
         } catch (EOFException e) {
             System.out.println("Stream finished.");

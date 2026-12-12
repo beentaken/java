@@ -1,5 +1,9 @@
 # TCP video streaming - plain JDK + Docker (folder playlist)
 
+Easiest on Windows: double-click start.bat (starts the server in Docker, then opens the
+Control Panel + 2 players). stop.bat shuts the server container down.
+The Control Panel is NOT part of the Docker server; it is a normal window started on Windows.
+
 Put all your videos in the media folder (media\01-a.mp4, media\02-b.mp4 ...).
 The server plays every video in the folder in name order, then stops (or repeats with `loop`).
 
@@ -23,6 +27,15 @@ Buttons: Prev / -10s / Play-Pause / +10s / Next / Restart, seek slider, loop,
 playlist (double-click a video), Reload folder, Stop server.
 Compose publishes 5001 on 127.0.0.1 only (this PC). To control from another PC, change
 "127.0.0.1:5001:5001" to "5001:5001" - note that anyone on your network could then control the server.
+
+## Upload videos from the control panel
+Click "Upload video..." and choose one or more videos. They are saved into the server's media folder,
+added to the playlist right away (double-click to play). Works while other videos are playing.
+If the folder was empty, the first uploaded video starts playing automatically.
+
+## The server keeps running
+It only stops with "Stop server" (or `quit`). Players can disconnect and reconnect or join late at any time;
+when the playlist finishes, use Replay / Restart / double-click a video.
 
 ## Server console commands (same commands, optional)
     list             show the playlist (> marks current)

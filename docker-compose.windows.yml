@@ -25,7 +25,7 @@ services:
       - "5000:5000"
       - "127.0.0.1:5001:5001"
     volumes:
-      - ./media:/data:ro
+      - ./media:/data
     command: ["/data", "5000", "2"]
 
   client1:

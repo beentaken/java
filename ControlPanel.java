@@ -4,6 +4,8 @@ import java.awt.event.*;
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -60,8 +62,12 @@ public class ControlPanel {
     static final DefaultListModel<String> model = new DefaultListModel<>();
     static final JList<String> list = new JList<>(model);
     static final java.util.List<JComponent> controls = new java.util.ArrayList<>();
+    static final JButton uploadBtn = new JButton("Upload video...");
+    static final JProgressBar progress = new JProgressBar(0, 100);
+    static volatile boolean uploading;
     static volatile String curState = "WAITING";
     static boolean dragging, updatingLoop;
+    static JButton quitRef;
     static String lastNames = "";
 
     static String fmt(double s) {
@@ -96,6 +102,7 @@ public class ControlPanel {
                 status.setText("Not connected to " + host + ":" + port + " - retrying...");
                 title.setText("Disconnected");
                 for (JComponent c : controls) c.setEnabled(false);
+                uploadBtn.setEnabled(false);
             });
         }
     }
@@ -108,7 +115,8 @@ public class ControlPanel {
         String conn = f[6], need = f[7], names = f[8];
         curState = st;
 
-        for (JComponent c : controls) c.setEnabled(!st.equals("WAITING"));
+        for (JComponent c : controls) c.setEnabled(!st.equals("WAITING") && !(model.isEmpty() && c != quitRef));
+        uploadBtn.setEnabled(!uploading);
         playPause.setText(st.equals("PLAYING") ? "Pause" : st.equals("FINISHED") ? "Replay" : "Play");
 
         if (!names.equals(lastNames)) {
@@ -125,6 +133,7 @@ public class ControlPanel {
             String name = model.get(idx - 1);
             title.setText(st.equals("WAITING") ? "Waiting for players..." : name + "   [" + st + "]");
         }
+        if (model.isEmpty() && !st.equals("WAITING")) title.setText("No videos yet - click 'Upload video...'");
         if (st.equals("WAITING")) title.setText("Waiting for players (" + conn + "/" + need + ")...");
 
         timeLbl.setText(fmt(pos) + " / " + (dur > 0 ? fmt(dur) : "--:--"));
@@ -204,22 +213,93 @@ public class ControlPanel {
         JPanel side = new JPanel(new BorderLayout(4, 4));
         side.add(new JLabel("Playlist (double-click to play)"), BorderLayout.NORTH);
         side.add(new JScrollPane(list), BorderLayout.CENTER);
-        JPanel sideBtns = new JPanel(new GridLayout(1, 2, 4, 4));
+        quitRef = quit;
+        uploadBtn.addActionListener(e -> chooseAndUpload(fr));
+        JPanel sideBtns = new JPanel(new GridLayout(1, 3, 4, 4));
+        sideBtns.add(uploadBtn);
         sideBtns.add(reload);
         sideBtns.add(quit);
         side.add(sideBtns, BorderLayout.SOUTH);
-        side.setPreferredSize(new Dimension(260, 200));
+        side.setPreferredSize(new Dimension(380, 200));
         side.setBorder(BorderFactory.createEmptyBorder(10, 4, 4, 10));
 
         status.setBorder(BorderFactory.createEmptyBorder(4, 10, 6, 10));
 
         fr.add(left, BorderLayout.CENTER);
         fr.add(side, BorderLayout.EAST);
-        fr.add(status, BorderLayout.SOUTH);
-        fr.setSize(820, 300);
+        progress.setStringPainted(true);
+        progress.setVisible(false);
+        JPanel south = new JPanel(new BorderLayout(8, 0));
+        south.add(status, BorderLayout.CENTER);
+        south.add(progress, BorderLayout.EAST);
+        fr.add(south, BorderLayout.SOUTH);
+        fr.setSize(940, 320);
         fr.setLocationRelativeTo(null);
         fr.setVisible(true);
         for (JComponent c : controls) c.setEnabled(false);
+        uploadBtn.setEnabled(false);
+    }
+
+    static void chooseAndUpload(JFrame fr) {
+        JFileChooser fc = new JFileChooser();
+        fc.setFileFilter(new FileNameExtensionFilter("Video files", "mp4", "m4v", "mkv", "mov", "avi", "webm"));
+        fc.setMultiSelectionEnabled(true);
+        if (fc.showOpenDialog(fr) != JFileChooser.APPROVE_OPTION) return;
+        File[] files = fc.getSelectedFiles();
+        uploading = true;
+        uploadBtn.setEnabled(false);
+        progress.setValue(0);
+        progress.setVisible(true);
+        new Thread(() -> {
+            String last = "";
+            for (int k = 0; k < files.length; k++) {
+                final String label = files[k].getName() + (files.length > 1 ? "  (" + (k + 1) + "/" + files.length + ")" : "");
+                SwingUtilities.invokeLater(() -> { progress.setValue(0); status.setText("Uploading " + label + " ..."); });
+                last = upload(files[k]);
+                if (last.startsWith("ERR")) break;
+            }
+            final String result = last;
+            SwingUtilities.invokeLater(() -> {
+                uploading = false;
+                progress.setVisible(false);
+                uploadBtn.setEnabled(true);
+                status.setText(result.startsWith("OK")
+                        ? "Upload complete. Double-click the video in the playlist to play it."
+                        : "Upload failed: " + result);
+            });
+            poll();
+        }, "uploader").start();
+    }
+
+    /** Sends one file over its own connection (so status polling keeps working). Returns the server reply. */
+    static String upload(File f) {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(host, port), 3000);
+            OutputStream out = new BufferedOutputStream(s.getOutputStream(), 1 << 16);
+            long size = f.length();
+            out.write(("upload " + size + " " + f.getName() + "\n").getBytes(StandardCharsets.UTF_8));
+            try (InputStream in = new FileInputStream(f)) {
+                byte[] buf = new byte[1 << 16];
+                long sent = 0;
+                int n, lastPct = -1;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    sent += n;
+                    int pct = (int) (sent * 100 / size);
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        final int v = pct;
+                        SwingUtilities.invokeLater(() -> progress.setValue(v));
+                    }
+                }
+            }
+            out.flush();
+            s.setSoTimeout(60000);
+            String r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8)).readLine();
+            return r == null ? "ERR no reply" : r;
+        } catch (IOException e) {
+            return "ERR " + e.getMessage();
+        }
     }
 
     public static void main(String[] args) {

@@ -9,6 +9,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 /**
  * Plain JDK server (needs "ffmpeg" on PATH). Controlled from the server console.
  * Usage: java StreamServer <file-or-folder> [port=5000] [numClients=2] [controlPort=5001]
+ * The server keeps running until 'quit' / Stop server: players can join or leave at any time,
+ * videos can be uploaded from ControlPanel (saved into the folder), and playback can be replayed.
  * ControlPanel.java connects to controlPort (line-based text protocol: same commands as the console, plus 'state').
  * If a folder is given, every video in it is played in name order (playlist).
  *
@@ -49,6 +51,16 @@ public class StreamServer {
             });
             t.setDaemon(true);
             t.start();
+            // Watcher: the player never sends data, so read() returning means it disconnected.
+            Thread w = new Thread(() -> {
+                try { while (s.getInputStream().read() != -1) { /* ignore */ } } catch (IOException ignored) {}
+                if (alive) System.out.println("Player disconnected: " + s.getRemoteSocketAddress());
+                alive = false;
+                queue.add(new byte[0]);          // wake the sender thread so it ends
+                try { s.close(); } catch (IOException ignored) {}
+            });
+            w.setDaemon(true);
+            w.start();
         }
 
         void send(byte[] pkt) {
@@ -183,13 +195,19 @@ public class StreamServer {
     }
 
     static void serveControl(Socket s) {
-        try (s;
-             BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream()));
-             PrintWriter w = new PrintWriter(new OutputStreamWriter(s.getOutputStream()), true)) {
+        try (s) {
+            InputStream in = new BufferedInputStream(s.getInputStream(), 1 << 16);
+            PrintWriter w = new PrintWriter(new OutputStreamWriter(s.getOutputStream(), "UTF-8"), true);
             String line;
-            while ((line = r.readLine()) != null) {
+            while ((line = readLineRaw(in)) != null) {
                 line = line.trim();
                 if (line.equals("state")) { w.println(stateLine()); continue; }
+                if (line.startsWith("upload ")) {
+                    String r = receiveUpload(line, in);
+                    w.println(r);
+                    if (r.startsWith("ERR")) break;      // body may be unread: close the connection
+                    continue;
+                }
                 if (!started) { w.println("ERR waiting for players to connect"); continue; }
                 try { handle(line); w.println("OK"); }
                 catch (Exception e) { w.println("ERR " + e.getMessage()); }
@@ -214,6 +232,93 @@ public class StreamServer {
         System.out.println("Control port: " + port + " (use ControlPanel)");
     }
 
+    static boolean isVideo(String name) {
+        String n = name.toLowerCase();
+        return n.endsWith(".mp4") || n.endsWith(".m4v") || n.endsWith(".mkv")
+                || n.endsWith(".mov") || n.endsWith(".avi") || n.endsWith(".webm");
+    }
+
+    static void reloadPlaylist() {
+        List<String> fresh = scan(source);
+        boolean restart = false;
+        synchronized (lock) {
+            boolean wasEmpty = playlist.isEmpty();
+            String cur = wasEmpty ? null : playlist.get(index);
+            playlist = fresh;
+            int i = cur == null ? -1 : fresh.indexOf(cur);
+            index = i >= 0 ? i : Math.min(index, Math.max(0, fresh.size() - 1));
+            System.out.println("Playlist reloaded: " + fresh.size() + " video(s). The current track keeps playing.");
+            if (wasEmpty && !fresh.isEmpty() && started) { index = 0; restart = true; }
+        }
+        if (restart) {
+            try { startSession(0); setPaused(false); } catch (IOException e) { e.printStackTrace(); }
+        }
+    }
+
+    /** Receives "upload <size> <name>" + <size> raw bytes and saves the video into the playlist folder. */
+    static String receiveUpload(String line, InputStream in) {
+        try {
+            String[] p = line.split("\\s+", 3);
+            if (p.length < 3) return "ERR usage: upload <size> <name>";
+            long size = Long.parseLong(p[1]);
+            String name = new File(p[2].replace('\\', '/')).getName();
+            if (size <= 0) return "ERR empty file";
+            if (!isVideo(name)) return "ERR unsupported file type (use mp4, m4v, mkv, mov, avi, webm)";
+            File dir = new File(source);
+            if (!dir.isDirectory()) return "ERR the server was not started with a folder";
+            int dot = name.lastIndexOf('.');
+            String base = name.substring(0, dot), ext = name.substring(dot);
+            File dest = new File(dir, name);
+            for (int n = 1; dest.exists(); n++) dest = new File(dir, base + " (" + n + ")" + ext);
+            File part = new File(dir, dest.getName() + ".part");
+            System.out.println("Receiving upload: " + dest.getName() + " (" + size + " bytes)");
+            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 1 << 16)) {
+                byte[] buf = new byte[1 << 16];
+                long left = size;
+                while (left > 0) {
+                    int r = in.read(buf, 0, (int) Math.min(buf.length, left));
+                    if (r < 0) throw new EOFException("connection closed");
+                    out.write(buf, 0, r);
+                    left -= r;
+                }
+            } catch (IOException e) {
+                part.delete();
+                return "ERR upload failed: " + e.getMessage();
+            }
+            if (!part.renameTo(dest)) { part.delete(); return "ERR cannot save file"; }
+            reloadPlaylist();
+            return "OK saved " + dest.getName();
+        } catch (Exception e) {
+            return "ERR " + e.getMessage();
+        }
+    }
+
+    static String readLineRaw(InputStream in) throws IOException {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') break;
+            if (c != '\r') b.write(c);
+            if (b.size() > 4096) throw new IOException("line too long");
+        }
+        if (c == -1 && b.size() == 0) return null;
+        return b.toString("UTF-8");
+    }
+
+    static void addClient(Socket s) throws IOException {
+        ClientConn c = new ClientConn(s);
+        ByteArrayOutputStream hb = new ByteArrayOutputStream();
+        DataOutputStream hd = new DataOutputStream(hb);
+        hd.writeInt(W); hd.writeInt(H); hd.writeInt(RATE); hd.writeInt(CH);
+        c.send(hb.toByteArray());
+        synchronized (clients) { clients.removeIf(x -> !x.alive); clients.add(c); }
+        System.out.println("Player connected: " + s.getRemoteSocketAddress() + " (" + aliveCount() + " online)");
+    }
+
+    static int aliveCount() {
+        synchronized (clients) { return (int) clients.stream().filter(c -> c.alive).count(); }
+    }
+
     static List<String> scan(String path) {
         File f = new File(path);
         List<String> out = new ArrayList<>();
@@ -221,10 +326,7 @@ public class StreamServer {
             File[] fs = f.listFiles();
             if (fs != null) {
                 for (File x : fs) {
-                    String n = x.getName().toLowerCase();
-                    if (x.isFile() && (n.endsWith(".mp4") || n.endsWith(".m4v") || n.endsWith(".mkv")
-                            || n.endsWith(".mov") || n.endsWith(".avi") || n.endsWith(".webm")))
-                        out.add(x.getPath());
+                    if (x.isFile() && isVideo(x.getName())) out.add(x.getPath());
                 }
             }
             out.sort(String.CASE_INSENSITIVE_ORDER);
@@ -262,6 +364,14 @@ public class StreamServer {
         final long base;
         final Process v, a;
         synchronized (lock) {
+            if (playlist.isEmpty()) {
+                gen++;
+                killProcs();
+                ended = true;
+                System.out.println("No videos in the playlist yet. Upload one from the control panel.");
+                lock.notifyAll();
+                return;
+            }
             gen++;
             myGen = gen;
             ended = false;
@@ -381,17 +491,7 @@ public class StreamServer {
                 }
                 break;
             }
-            case "reload": {
-                List<String> fresh = scan(source);
-                synchronized (lock) {
-                    String cur = playlist.isEmpty() ? null : playlist.get(index);
-                    playlist = fresh;
-                    int i = cur == null ? -1 : fresh.indexOf(cur);
-                    index = i >= 0 ? i : Math.min(index, Math.max(0, fresh.size() - 1));
-                    System.out.println("Playlist reloaded: " + fresh.size() + " video(s). The current track keeps playing.");
-                }
-                break;
-            }
+            case "reload": reloadPlaylist(); break;
             case "restart": startSession(0); setPaused(false); System.out.println("Restarted"); break;
             case "seek": {
                 if (p.length < 2) { System.out.println("Usage: seek <sec> | seek +10 | seek -10"); break; }
@@ -428,10 +528,7 @@ public class StreamServer {
     public static void main(String[] args) throws Exception {
         source = args.length > 0 ? args[0] : "media";
         playlist = scan(source);
-        if (playlist.isEmpty()) {
-            System.out.println("No video files found in: " + source);
-            return;
-        }
+        if (playlist.isEmpty()) System.out.println("No video files found in: " + source + " (upload one from the control panel)");
         System.out.println("Playlist (" + playlist.size() + " video(s)):");
         for (int i = 0; i < playlist.size(); i++) System.out.println("  " + (i + 1) + ". " + new File(playlist.get(i)).getName());
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 5000;
@@ -440,20 +537,17 @@ public class StreamServer {
         needClients = numClients;
         controlServer(ctrlPort);
 
-        // 1. Wait for clients
-        try (ServerSocket server = new ServerSocket(port)) {
-            System.out.println("Waiting for " + numClients + " clients on port " + port + " ...");
-            while (clients.size() < numClients) {
-                Socket s = server.accept();
-                ClientConn c = new ClientConn(s);
-                ByteArrayOutputStream hb = new ByteArrayOutputStream();
-                DataOutputStream hd = new DataOutputStream(hb);
-                hd.writeInt(W); hd.writeInt(H); hd.writeInt(RATE); hd.writeInt(CH);
-                c.send(hb.toByteArray());
-                synchronized (clients) { clients.add(c); }
-                System.out.println("Client " + clients.size() + " connected: " + s.getRemoteSocketAddress());
+        // 1. Accept players for as long as the server runs; start once enough have connected
+        final ServerSocket server = new ServerSocket(port);
+        Thread acceptor = new Thread(() -> {
+            while (true) {
+                try { addClient(server.accept()); } catch (IOException e) { return; }
             }
-        }
+        });
+        acceptor.setDaemon(true);
+        acceptor.start();
+        System.out.println("Waiting for " + numClients + " player(s) on port " + port + " ...");
+        while (aliveCount() < numClients) Thread.sleep(200);
 
         // 2. Start playback (stream clock starts 300 ms in the future as a head start)
         t0 = System.nanoTime() + 300_000_000L;
@@ -467,8 +561,7 @@ public class StreamServer {
         while ((line = con.readLine()) != null) {
             try { handle(line); } catch (NumberFormatException e) { System.out.println("Bad number."); }
         }
-        // No console attached (stdin closed): just play until the end, then exit.
-        synchronized (lock) { while (!quit && !ended) lock.wait(); }
-        shutdown();
+        // No console attached (stdin closed): keep running until "quit" arrives from the control panel.
+        synchronized (lock) { while (!quit) lock.wait(); }
     }
 }
