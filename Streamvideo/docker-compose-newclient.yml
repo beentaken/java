@@ -28,16 +28,5 @@ services:
       - ./media:/data
     command: ["/data", "5000", "2"]
 
-  client1:
+  client3:
     <<: *client
-
-  client2:
-    <<: *client
-
-  control:                       # the Control Panel window
-    <<: *client
-    command: ["ControlPanel", "stream-server", "5001"]
-    volumes:
-      - /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix
-      - /run/desktop/mnt/host/wslg:/mnt/wslg
-      - ${USERPROFILE}:/host-home:ro    # lets "Upload video..." browse your Windows user folder
